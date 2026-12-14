@@ -33,6 +33,7 @@ import { Messages, type WireEvent } from "./messages";
 import { Settings } from "./settings";
 import { Storage } from "./storage";
 import { Steps, type StepDirection } from "./steps";
+import { Covers, type PageCover } from "./covers";
 import {
   FULL_PAGE,
   FULL_VIEW,
@@ -56,11 +57,12 @@ export type { LayerItem, PluginLayer } from "./layers";
 export type { DeckChange, ExportMode, PageSize } from "./deck";
 export { audienceViewerId, type AudienceLink } from "./audience";
 export type { StepDirection } from "./steps";
+export type { PageCover } from "./covers";
 
 /** What this host implements (presio.supports()). */
 export const HOST_CAPABILITIES: Capability[] = [
   "slide", "context", "settings", "storage", "messages", "commands", "deck", "layers", "history", "blobs", "clock", "ui", "panels",
-  "audience", "status", "viewerSheet", "palette", "viewers", "steps",
+  "audience", "status", "viewerSheet", "palette", "viewers", "steps", "covers",
 ];
 
 /** A file the presenter picked for a button that asks for one. */
@@ -107,6 +109,7 @@ export class PluginHost implements HostCore {
   private historyModule: History;
   private ui: Ui;
   private steps: Steps;
+  private covers = new Covers();
   /** presio.audience: viewers' input, and the way to wherever it's held. */
   readonly audience: Audience;
   /** presio.viewers: who runs which plugin (presenter), or what runs here (viewer). */
@@ -137,6 +140,7 @@ export class PluginHost implements HostCore {
       ...this.ui.methods,
       ...this.audience.methods,
       ...this.steps.methods,
+      ...this.covers.methods,
     };
   }
 
@@ -208,7 +212,8 @@ export class PluginHost implements HostCore {
       prev.theme !== next.theme ||
       prev.session.id !== next.session.id ||
       prev.session.local !== next.session.local ||
-      prev.session.joinUrl !== next.session.joinUrl;
+      prev.session.joinUrl !== next.session.joinUrl ||
+      prev.session.solo !== next.session.solo;
     if (prev.slide.current !== next.slide.current) this.steps.clear();
     for (const conn of this.conns) {
       if (otherChanged) this.emit(conn, "context.change", { context: this.frameContext(conn.plugin, conn.surface, conn.panel) });
@@ -368,6 +373,12 @@ export class PluginHost implements HostCore {
     return this.steps.has(direction);
   }
 
+  /** The parts of this slide's page plugins draw over (media) and haven't
+   *  drawn yet, to mask until they have; null when none (presio.slide.setCovers). */
+  pageCover(slide: number): PageCover | null {
+    return this.covers.cover(slide);
+  }
+
   /** Changes whenever any plugin's claims do (for useSyncExternalStore). */
   stepsRevision = () => this.steps.revision;
 
@@ -426,6 +437,7 @@ export class PluginHost implements HostCore {
       disconnect: () => {
         this.conns.delete(conn);
         this.steps.drop(conn);
+        this.covers.drop(conn);
         port.close();
         this.viewers.framesChanged();
         if (conn.commands.size) this.commands.changed();

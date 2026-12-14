@@ -9,7 +9,9 @@ export type PluginRole = "presenter" | "audience";
 export interface PluginContext {
   role: PluginRole;
   theme: "light" | "dark";
-  session: { id: string; local: boolean; joinUrl: string | null };
+  /** solo: nobody presents — this device pages through the deck on its own
+   *  (a handout link), so audience surfaces drive themselves. */
+  session: { id: string; local: boolean; joinUrl: string | null; solo?: boolean };
   slide: { current: number; total: number };
 }
 
@@ -51,6 +53,9 @@ export interface FrameHooks {
   onReady?: () => void;
   /** Viewer sheet: how tall the plugin's document is (CSS pixels). */
   onContentSize?: (height: number) => void;
+  /** Slide surface that covers slides: kept out of sight while the page
+   *  shows a slide it hasn't drawn yet (presio.slide.setCovers). */
+  onHeld?: (held: boolean) => void;
 }
 
 /** One mounted frame, as the host knows it. */

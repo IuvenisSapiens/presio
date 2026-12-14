@@ -119,7 +119,7 @@ interface PresioAudienceChange {
 type PresioCapability =
   | "slide" | "context" | "settings" | "storage" | "messages" | "commands" | "deck" | "layers"
   | "history" | "blobs" | "clock" | "ui" | "panels" | "audience" | "status" | "viewerSheet" | "palette" | "viewers"
-  | "steps";
+  | "steps" | "covers";
 
 /** Why a call failed: an Error with one of these as `code`. */
 type PresioErrorCode = "MethodNotFound" | "PermissionDenied" | "InvalidParams" | "Unavailable" | "Internal";
@@ -150,18 +150,33 @@ interface Presio {
   readonly panel: string | null;
   readonly role: "presenter" | "audience";
   readonly theme: "light" | "dark";
-  readonly session: { id: string; local: boolean; joinUrl: string | null };
+  /** solo: no presenter — this device pages through the deck on its own (a
+   *  handout link). Audience surfaces then run by themselves rather than
+   *  waiting on a presenter's messages; next / previous steps are theirs. */
+  readonly session: { id: string; local: boolean; joinUrl: string | null; solo?: boolean };
   onContextChange(cb: (presio: Presio) => void): Unsubscribe;
   readonly slide: {
     readonly current: number;
     readonly total: number;
     onChange(cb: (slide: { current: number; total: number }) => void): Unsubscribe;
-    /** Presenter ("steps"): claim the deck's next and / or previous for steps
+    /** Presenter, or a solo device ("steps"): claim the deck's next and / or previous for steps
      *  of the plugin's own on the current slide (an animation's keyframes).
      *  While claimed they call onStep instead of changing the slide. A slide
      *  change drops the claim: claim again for the new slide. */
     setSteps(steps: { next?: boolean; prev?: boolean }): void;
     onStep(cb: (direction: "next" | "prev") => void): Unsubscribe;
+    /** "slide" surface ("covers"): where this frame draws over the page, in
+     *  page fractions (a video where the PDF has a placeholder). On a slide
+     *  change Presio shows the new page at once with those parts masked in
+     *  its background colour, and this frame out of sight, until it has
+     *  drawn the new slide, so neither the placeholder nor the last slide's
+     *  media shows first. `ready(slide)`, when given, settles once what the
+     *  frame shows on that slide is on screen (by default: as soon as it
+     *  has handled the change). */
+    setCovers(
+      covers: { slide: number; x: number; y: number; w: number; h: number }[],
+      ready?: (slide: number) => Promise<unknown> | void,
+    ): void;
   };
   readonly messages: {
     /** retain: true for the session, "deck" until the deck is replaced; a

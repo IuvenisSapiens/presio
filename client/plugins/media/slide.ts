@@ -7,6 +7,9 @@
 // is already showing its first frame when its slide comes up rather than
 // the PDF's placeholder while it loads.
 //
+// With no presenter (a handout link: presio.session.solo), the device viewing
+// it drives its own media the way the presenter's does.
+//
 // Keyframes (a video's or an animation's): the presenter's next / previous
 // step through them before moving on to another slide. Next plays on to the
 // next keyframe and stops there (pressed while it plays, it skips straight
@@ -65,6 +68,9 @@ const BACK = 0.3;
  *  embed is someone else's player. */
 const preloadable = (p: Placement) => isHtml(p) || isVideo(p);
 
+/** Slide changes closer together than this (ms) are flipping through. */
+const FLIP_MS = 150;
+
 const AUDIO_CHOICES: { label: string; muted: boolean; target?: AudioTarget }[] = [
   { label: "Muted", muted: true },
   { label: "Presenter only", muted: false, target: "presenter" },
@@ -83,7 +89,12 @@ const NAV_COMMANDS: Record<string, string> = {
 };
 
 export function runSlide() {
-  const presenter = presio.role === "presenter";
+  // Who drives the media here: the presenter, or — with no presenter at all
+  // (a handout, presio.session.solo) — this device, for itself: the players'
+  // own controls, autoplay, and next / previous through keyframes. A solo
+  // device is alone like a local deck, so there's no one to route audio to
+  // or hand an animation to.
+  const presenter = presio.role === "presenter" || !!presio.session.solo;
   const root = document.getElementById("root")!;
   let placements: Placements = new Map();
   let slide = presio.slide.current;
@@ -228,6 +239,15 @@ export function runSlide() {
     claimSteps();
   };
 
+  /** Take the shown slide's media away, building nothing in its place (yet). */
+  const clearShown = () => {
+    if (layer) destroyLayer(layer);
+    layer = null;
+    items = [];
+    menuFor = null;
+    claimSteps();
+  };
+
   /** The slides either side, built hidden; anything else built ahead goes. */
   const buildAhead = () => {
     const want = [slide + 1, slide - 1].filter((n) => (placements.get(n) ?? []).some(preloadable));
@@ -244,19 +264,18 @@ export function runSlide() {
     ahead.clear();
   };
 
-  /** Act on the presenter's latest command, once per command. Before there
-   *  is one for this slide, viewers start autoplay media themselves; so does
-   *  everyone with an autoplay HTML animation, which plays alongside the
-   *  slide's other media rather than taking turns with it. A viewer running
-   *  an animation themselves takes no commands for it. */
+  /** Act on the presenter's latest command, once per command. Every
+   *  autoplay item starts by itself when its slide comes up, on every screen
+   *  (two autoplay videos side by side both play; a handout has no
+   *  presenter to start anything), unless a command for it came first. A
+   *  viewer running an animation themselves takes no commands for it. */
   const applyState = () => {
     const current = state?.slide === slide ? state : null;
     for (const item of items) {
       const own = !presenter && independent(item.p);
       const forItem = !own && current && current.id === item.p.id ? current : null;
       if (!forItem) {
-        const start = !presenter || isHtml(item.p);
-        if (start && item.p.autoplay && item.applied === 0 && (!current || current.id === null || isHtml(item.p))) {
+        if (item.p.autoplay && item.applied === 0) {
           item.applied = -1;
           item.player.autostart();
           if (keyframesOf(item).length) item.player.hold?.(keyframesOf(item)[0]);
@@ -424,9 +443,29 @@ export function runSlide() {
 
   // --- Redraw one item, and what of the page this frame takes input on ---
 
+  // Waiting to say a slide is drawn (presio.slide.setCovers): until then
+  // Presio masks the PDF's placeholder and keeps this frame out of sight, so
+  // a slide reached before its media has loaded shows neither the
+  // placeholder nor a poster that isn't the media's first frame.
+  let drawnWaiters: (() => boolean)[] = [];
+  const settleDrawn = () => {
+    drawnWaiters = drawnWaiters.filter((check) => !check());
+  };
+  /** Settles once slide `s` shows its media (or the deck has moved on). */
+  const drawn = (s: number) =>
+    new Promise<void>((resolve) => {
+      const check = () => {
+        const done = slide !== s || (layer?.slide === s && items.every((i) => i.player.ready));
+        if (done) resolve();
+        return done;
+      };
+      if (!check()) drawnWaiters.push(check);
+    });
+
   const update = (item: Item) => {
     if (!live(item)) return;
     item.el.classList.toggle("ready", item.player.ready);
+    if (drawnWaiters.length) settleDrawn();
     if (item.player.ready) item.el.querySelector(":scope > .loading")?.remove();
     if (item.player.ready && item.poster) {
       item.poster.remove();
@@ -593,10 +632,25 @@ export function runSlide() {
     }
   });
 
+  // Flipping through slides (a held arrow key): a slide passed in a moment
+  // never gets far enough to show its media, so what it is shown on waits
+  // for the deck to stop — what was on screen goes at once all the same.
+  let lastChange = -Infinity;
+  let settle: ReturnType<typeof setTimeout> | undefined;
   presio.slide.onChange(({ current }) => {
     if (current === slide) return;
     slide = current;
-    build();
+    const now = performance.now();
+    const flipping = now - lastChange < FLIP_MS;
+    lastChange = now;
+    clearTimeout(settle);
+    if (flipping && !ahead.has(slide)) {
+      clearShown();
+      settle = setTimeout(build, FLIP_MS);
+    } else {
+      build();
+    }
+    settleDrawn();
   });
 
   const load = async () => {
@@ -608,7 +662,16 @@ export function runSlide() {
     }
     const prev = placements;
     placements = next;
+    // Where media goes, a new page's placeholder stays masked until the
+    // media is drawn, so it never shows on its own first.
+    if (presio.supports("covers")) {
+      presio.slide.setCovers(
+        [...placements.values()].flat().map(({ slide: s, x, y, w, h }) => ({ slide: s, x, y, w, h })),
+        drawn,
+      );
+    }
     dropAhead();
+    clearTimeout(settle);
     build();
     release(prev);
   };
